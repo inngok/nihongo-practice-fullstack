@@ -1,6 +1,7 @@
 import axios from 'axios';
 
-import { API_BASE_URL } from '../config';
+import { API_BASE_URL } from '../config.js';
+import { refreshSession } from './authSession.js';
 
 const baseURL = API_BASE_URL;
 
@@ -29,37 +30,13 @@ apiClient.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    // If we receive a 401 Unauthorized or 403 Forbidden, and this request hasn't been retried yet
-    if ((error.response?.status === 401 || error.response?.status === 403) && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry
+        && !originalRequest.url?.includes('/auth/')) {
       originalRequest._retry = true;
-      try {
-        const refreshToken = localStorage.getItem('nihongo_refresh_token');
-        if (!refreshToken) {
-          throw new Error('No refresh token available');
-        }
-
-        // Call refresh endpoint directly using a separate axios instance (to avoid interceptor loops)
-        const refreshResponse = await axios.post(`${baseURL}/auth/refresh`, { refreshToken });
-        const newToken = refreshResponse.data.accessToken;
-
-        if (newToken) {
-          localStorage.setItem('nihongo_token', newToken);
-          // Update authorization header for the original request
-          originalRequest.headers.Authorization = `Bearer ${newToken}`;
-          // Retry the original request with the new token
-          return apiClient(originalRequest);
-        }
-      } catch (refreshError) {
-        console.error('Auto token refresh failed:', refreshError);
-        // Force logout on ANY refresh failure to prevent stuck states
-        localStorage.removeItem('nihongo_user');
-        localStorage.removeItem('nihongo_token');
-        localStorage.removeItem('nihongo_refresh_token');
-        
-        if (window.location.pathname !== '/login' && window.location.pathname !== '/register') {
-          window.location.href = '/login';
-        }
-      }
+      const failedToken = originalRequest.headers?.Authorization?.replace(/^Bearer /, '');
+      const token = await refreshSession(failedToken);
+      originalRequest.headers.Authorization = `Bearer ${token}`;
+      return apiClient(originalRequest);
     }
 
     console.error('API Error:', error.response?.data || error.message);

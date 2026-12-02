@@ -26,10 +26,6 @@ public class RefreshTokenService {
     public RefreshToken createRefreshToken(Long userId) {
         User user = userRepository.findById(userId).orElseThrow(() -> new RuntimeException("User not found"));
         
-        // Delete existing tokens for the user to prevent unique constraint violations
-        refreshTokenRepository.deleteByUser(user);
-        refreshTokenRepository.flush(); // Force DELETE to execute before INSERT
-
         RefreshToken refreshToken = new RefreshToken();
         refreshToken.setUser(user);
         refreshToken.setExpiryDate(Instant.now().plusMillis(refreshTokenDurationMs));
@@ -37,6 +33,21 @@ public class RefreshTokenService {
         
         refreshToken = refreshTokenRepository.save(refreshToken);
         return refreshToken;
+    }
+
+    // Rotate only this device's token and renew its 30-day inactivity window.
+    @Transactional
+    public Optional<RefreshToken> rotateToken(String token) {
+        if (token == null || token.isBlank()) return Optional.empty();
+        return refreshTokenRepository.findByTokenForUpdate(token).flatMap(current -> {
+            if (!current.getExpiryDate().isAfter(Instant.now())) {
+                refreshTokenRepository.delete(current);
+                return Optional.empty();
+            }
+            current.setToken(UUID.randomUUID().toString());
+            current.setExpiryDate(Instant.now().plusMillis(refreshTokenDurationMs));
+            return Optional.of(refreshTokenRepository.save(current));
+        });
     }
 
     @Transactional

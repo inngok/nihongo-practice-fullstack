@@ -2,12 +2,9 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { message } from 'antd';
 
 import { API_BASE_URL } from '../config';
+import { clearSession, refreshSession, SESSION_CHANGED } from '../api/authSession';
 
 const AuthContext = createContext();
-
-// Singleton refresh lock — đảm bảo chỉ có 1 refresh request chạy tại một thời điểm
-// Đặt ngoài component để persist giữa các renders
-let refreshingPromise = null;
 
 export const useAuth = () => {
   return useContext(AuthContext);
@@ -52,6 +49,26 @@ export const AuthProvider = ({ children }) => {
       }
     }
     setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    const syncSession = () => {
+      try {
+        const saved = localStorage.getItem('nihongo_user');
+        setCurrentUser(saved && localStorage.getItem('nihongo_token') ? JSON.parse(saved) : null);
+      } catch {
+        setCurrentUser(null);
+      }
+    };
+    const handleStorage = (event) => {
+      if (event.key === null || event.key === 'nihongo_user') syncSession();
+    };
+    window.addEventListener(SESSION_CHANGED, syncSession);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(SESSION_CHANGED, syncSession);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
 
   const login = async (email, password) => {
@@ -162,10 +179,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = () => {
-    setCurrentUser(null);
-    localStorage.removeItem('nihongo_user');
-    localStorage.removeItem('nihongo_token');
-    localStorage.removeItem('nihongo_refresh_token');
+    clearSession();
     messageApi.info({
       content: 'Bạn đã đăng xuất.',
       duration: 2,
@@ -214,7 +228,7 @@ export const AuthProvider = ({ children }) => {
   const updateProfile = async (name, password, jlptLevel) => {
     try {
       const token = localStorage.getItem('nihongo_token');
-      const response = await fetch(`${API_BASE_URL}/users/${currentUser.id}`, {
+      const response = await fetchWithAuth(`${API_BASE_URL}/users/${currentUser.id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -260,7 +274,7 @@ export const AuthProvider = ({ children }) => {
   const deleteAccount = async () => {
     try {
       const token = localStorage.getItem('nihongo_token');
-      const response = await fetch(`${API_BASE_URL}/users/${currentUser.id}`, {
+      const response = await fetchWithAuth(`${API_BASE_URL}/users/${currentUser.id}`, {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -273,9 +287,7 @@ export const AuthProvider = ({ children }) => {
       }
 
       // Clear local authentication state
-      setCurrentUser(null);
-      localStorage.removeItem('nihongo_token');
-      localStorage.removeItem('nihongo_user');
+      clearSession();
 
       messageApi.success({
         content: 'Tài khoản của bạn đã được xóa hoàn toàn.',
@@ -287,59 +299,6 @@ export const AuthProvider = ({ children }) => {
       throw error;
     }
   };
-
-  const refreshAccessToken = useCallback(async () => {
-    // Nếu đang có refresh request rồi, chờ nó thay vì gọi thêm
-    if (refreshingPromise) {
-      return refreshingPromise;
-    }
-
-    refreshingPromise = (async () => {
-      try {
-        const refreshToken = localStorage.getItem('nihongo_refresh_token');
-        if (!refreshToken) throw new Error("No refresh token available");
-
-        const response = await fetch(`${API_URL}/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken }),
-        });
-
-        if (!response.ok) {
-          if (response.status >= 400 && response.status < 500) {
-            logout();
-            throw new Error("Refresh token expired");
-          } else {
-            throw new Error(`Server returned error status: ${response.status}`);
-          }
-        }
-
-        const data = await response.json();
-        localStorage.setItem('nihongo_token', data.accessToken);
-        // Nếu backend trả về refreshToken mới (rotation), lưu lại
-        if (data.refreshToken) {
-          localStorage.setItem('nihongo_refresh_token', data.refreshToken);
-        }
-        return data.accessToken;
-      } catch (error) {
-        if (error.message === "Refresh token expired" || error.message === "No refresh token available") {
-          logout();
-          messageApi.warning({
-            content: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại!',
-            duration: 4,
-            style: { marginTop: '10vh' }
-          });
-        }
-        throw error;
-      } finally {
-        // Reset lock sau khi xong dù thành công hay thất bại
-        refreshingPromise = null;
-      }
-    })();
-
-    return refreshingPromise;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const fetchWithAuth = useCallback(async (url, options = {}) => {
     let token = localStorage.getItem('nihongo_token');
@@ -353,11 +312,12 @@ export const AuthProvider = ({ children }) => {
 
     if (response.status === 401) {
       try {
-        token = await refreshAccessToken();
+        token = await refreshSession(token);
         headers['Authorization'] = `Bearer ${token}`;
         response = await fetch(url, { ...options, headers });
       } catch (err) {
-        // Handle silently as refreshAccessToken already logs out and shows message
+        // Surface temporary errors without treating them as an invalid session.
+        throw err;
       }
     }
 
@@ -374,7 +334,7 @@ export const AuthProvider = ({ children }) => {
 
       return response;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshAccessToken]);
+  }, []);
 
   const value = {
     currentUser,

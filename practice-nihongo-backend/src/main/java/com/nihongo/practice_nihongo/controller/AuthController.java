@@ -172,20 +172,12 @@ public class AuthController {
     public ResponseEntity<?> refreshtoken(@RequestBody TokenRefreshRequest request) {
         String requestRefreshToken = request.getRefreshToken();
 
-        return refreshTokenService.findByToken(requestRefreshToken)
-                .map(refreshTokenService::verifyExpiration)
-                .map(oldToken -> {
-                    User user = oldToken.getUser();
-                    
-                    // Xóa token cũ đã được sử dụng
-                    refreshTokenService.deleteToken(oldToken);
-
-                    // Tạo access token mới
+        return refreshTokenService.rotateToken(requestRefreshToken)
+                .map(session -> {
+                    User user = session.getUser();
                     UserDetails userDetails = userDetailsService.loadUserByUsername(user.getEmail());
                     String token = jwtUtil.generateToken(userDetails);
-                    // Tạo refresh token mới (rotation)
-                    RefreshToken newRefreshToken = refreshTokenService.createRefreshToken(user.getId());
-                    return ResponseEntity.ok(new TokenRefreshResponse(token, newRefreshToken.getToken()));
+                    return ResponseEntity.ok(new TokenRefreshResponse(token, session.getToken()));
                 })
                 .orElse(ResponseEntity.status(401).body(null));
     }
